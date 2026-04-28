@@ -1,7 +1,10 @@
-import fitz  # PyMuPDF
-import json
 import argparse
+from datetime import datetime
+import json
+from pathlib import Path
 import re
+
+import fitz  # PyMuPDF
 from openai import OpenAI
 
 # --- Configuration ---
@@ -12,6 +15,21 @@ client = OpenAI(
 )
 
 MODEL_NAME = "froggeric/Qwen3.6-27B-Uncensored-Heretic-v2-MLX-8bit"
+
+
+def build_output_path(pdf_path, output_dir, output_path=None):
+    """Builds a timestamped output path from the PDF name unless overridden."""
+    if output_path:
+        final_path = Path(output_path)
+        final_path.parent.mkdir(parents=True, exist_ok=True)
+        return final_path
+
+    pdf_stem = Path(pdf_path).stem
+    safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", pdf_stem).strip("._") or "dataset"
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    output_directory = Path(output_dir)
+    output_directory.mkdir(parents=True, exist_ok=True)
+    return output_directory / f"{safe_stem}_{timestamp}.jsonl"
 
 def extract_text_from_pdf(pdf_path):
     """Reads a PDF and returns a list of strings, one per page."""
@@ -53,7 +71,7 @@ def get_chunks(pages, mode, chunk_size=500):
             
     return chunks
 
-def generate_qa_pairs(chunk, min_q, max_q, max_retries):
+def generate_qa_pairs(chunk, min_q, max_q, max_retries, max_tokens):
     """Sends a chunk to the local Qwen MLX server using the OpenAI library, with retries."""
     
     # Notice the {{ and }} for the JSON example to prevent f-string formatting errors
@@ -81,7 +99,7 @@ FORMAT EXACTLY LIKE THIS: [{{"question": "...", "answer": "..."}}]"""
                 ],
                 temperature=0.7,
                 top_p=0.8,
-                max_tokens=1500
+                max_tokens=max_tokens
             )
             
             output = response.choices[0].message.content.strip()
@@ -113,28 +131,33 @@ def main():
     parser.add_argument("--mode", choices=["page", "fixed", "ai"], default="ai", 
                         help="Chunking mode: 'page', 'fixed', or 'ai' (semantic paragraphs)")
     parser.add_argument("--words", type=int, default=500, help="Word count for 'fixed' mode")
-    parser.add_argument("--output", default="book_dataset.jsonl", help="Output JSONL file name")
+    parser.add_argument("--output", help="Explicit output JSONL file path (overrides auto naming)")
+    parser.add_argument("--output-dir", default="outputs", help="Folder for auto-named output files")
     parser.add_argument("--min-q", type=int, default=1, help="Minimum questions per valid chunk")
     parser.add_argument("--max-q", type=int, default=5, help="Maximum questions per valid chunk")
+    parser.add_argument("--max-tokens", type=int, default=1500, help="Maximum completion tokens per chunk")
     parser.add_argument("--max-retries", type=int, default=3, help="How many times to retry a chunk if JSON parsing fails")
     
     args = parser.parse_args()
+    output_path = build_output_path(args.pdf_path, args.output_dir, args.output)
 
     pages = extract_text_from_pdf(args.pdf_path)
     chunks = get_chunks(pages, mode=args.mode, chunk_size=args.words)
     
     print(f"PDF split into {len(chunks)} chunks using '{args.mode}' mode.")
     print(f"Settings: {args.min_q}-{args.max_q} questions/chunk, {args.max_retries} max retries.")
+    print(f"Completion token limit: {args.max_tokens}")
+    print(f"Output file: {output_path}")
     print(f"Connecting to local server via OpenAI client...\n")
 
     total_pairs = 0
 
-    with open(args.output, "w", encoding="utf-8") as outfile:
+    with open(output_path, "w", encoding="utf-8") as outfile:
         for i, chunk in enumerate(chunks):
             # Print progress on the same line. Clear line padding to prevent text overlap.
             print(f"Processing chunk {i+1}/{len(chunks)} | Total QA pairs generated: {total_pairs}".ljust(80), end="\r")
             
-            qa_pairs = generate_qa_pairs(chunk, args.min_q, args.max_q, args.max_retries)
+            qa_pairs = generate_qa_pairs(chunk, args.min_q, args.max_q, args.max_retries, args.max_tokens)
             
             for pair in qa_pairs:
                 if "question" in pair and "answer" in pair:
@@ -148,7 +171,7 @@ def main():
                     total_pairs += 1
 
     print(f"\n\nDone! Successfully generated {total_pairs} QA pairs.")
-    print(f"Dataset saved to {args.output}")
+    print(f"Dataset saved to {output_path}")
 
 if __name__ == "__main__":
     main()

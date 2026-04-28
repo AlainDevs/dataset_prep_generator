@@ -1,52 +1,110 @@
 # Dataset Generator
 
-A Python script to automatically generate an instruction-tuning dataset (SFT) from a PDF file. The script extracts text from a PDF, splits it into manageable chunks, and queries a local Large Language Model (LLM) via an OpenAI-compatible API to generate Question-Answer pairs based on the text. The output is saved in a JSONL format suitable for training with tools like Unsloth.
+Generate an instruction-tuning dataset from a PDF using a local OpenAI-compatible model. The script:
 
-## Prerequisites
+- extracts text with PyMuPDF
+- splits the document into chunks
+- asks a local LLM to create question-answer pairs
+- writes the result as JSONL in a conversation format suitable for SFT training
+- saves each run to a timestamped file based on the source PDF name
 
-1.  **Python Packages:** Install the required Python dependencies:
-    ```bash
-    pip install PyMuPDF openai
-    ```
-2.  **Local LLM Server:** The script is designed to connect to a local OpenAI-compatible API server. By default, it expects an MLX server running at `http://127.0.0.1:8080/v1` serving the model `froggeric/Qwen3.6-27B-Uncensored-Heretic-v2-MLX-8bit`.
-    *   *Note: If you are using a different server (like vLLM, LM Studio, Ollama, or text-generation-webui) or a different model, you can modify the `base_url` and `MODEL_NAME` variables directly at the top of `generate_dataset.py`.*
+The default setup targets a local MLX server, but any OpenAI-compatible endpoint should work with small config changes.
 
-## Usage
+## Requirements
 
-### Basic Usage
+1. Install dependencies:
 
-To generate a dataset using the default settings (AI semantic chunking mode, 1-5 questions per chunk), simply provide the path to your input PDF file:
+   ```bash
+   pip install PyMuPDF openai
+   ```
+
+2. Run an OpenAI-compatible local server.
+
+   By default, `generate_dataset.py` uses:
+
+   - `base_url = http://127.0.0.1:8080/v1`
+   - `MODEL_NAME = froggeric/Qwen3.6-27B-Uncensored-Heretic-v2-MLX-8bit`
+
+   If you use vLLM, LM Studio, Ollama, text-generation-webui, or another backend, update `base_url` and `MODEL_NAME` in `generate_dataset.py`.
+
+## Quick Start
+
+Run the script with a PDF path:
 
 ```bash
-python generate_dataset.py path/to/your/book.pdf
+python generate_dataset.py path/to/book.pdf
 ```
-This will process the PDF, connect to your local LLM server, and output the generated QA pairs to a file named `book_dataset.jsonl`.
 
-### Advanced Usage
+Default behavior:
 
-You can customize the text chunking behavior, control the number of questions generated per chunk, and specify a custom output file name using command-line arguments:
+- chunking mode: `ai`
+- questions per chunk: `1` to `5`
+- completion token cap: `1500`
+- output file: `outputs/<pdf-name>_YYYYMMDD_HHMMSS.jsonl`
+
+## Examples
+
+Generate a dataset with the defaults:
 
 ```bash
-python generate_dataset.py book.pdf --mode fixed --words 300 --output custom_dataset.jsonl --min-q 2 --max-q 4
+python generate_dataset.py book.pdf
+```
+
+Use fixed-size chunks and a custom output file:
+
+```bash
+python generate_dataset.py book.pdf --mode fixed --words 300 --output custom_dataset.jsonl
+```
+
+Write auto-named files into a different folder:
+
+```bash
+python generate_dataset.py book.pdf --output-dir runs
+```
+
+Allow longer completions and slightly tighter QA counts:
+
+```bash
+python generate_dataset.py book.pdf --min-q 2 --max-q 4 --max-tokens 2500 --max-retries 5
 ```
 
 ## Command-Line Arguments
 
 | Argument | Description | Default |
 | :--- | :--- | :--- |
-| `pdf_path` | **(Required)** Path to the input PDF file. | N/A |
-| `--mode` | Chunking mode. Choices:<br>`page`: 1 chunk per page.<br>`fixed`: Chunks based on a fixed word count.<br>`ai`: Semantic grouping by paragraphs (up to ~600 words). | `ai` |
+| `pdf_path` | Required path to the input PDF file. | N/A |
+| `--mode` | Chunking mode: `page` for one chunk per page, `fixed` for fixed word-count chunks, or `ai` for paragraph-based semantic grouping. | `ai` |
 | `--words` | Word count per chunk when using `--mode fixed`. | `500` |
-| `--output` | The name of the output JSONL file. | `book_dataset.jsonl` |
-| `--min-q` | Minimum number of QA pairs to generate per valid chunk. | `1` |
-| `--max-q` | Maximum number of QA pairs to generate per valid chunk. | `5` |
-| `--max-retries` | Number of times to retry generating QA pairs for a chunk if the LLM output fails to parse as valid JSON. | `3` |
+| `--output` | Explicit output JSONL path. When set, this overrides automatic file naming. | None |
+| `--output-dir` | Folder for auto-generated output files named from the PDF stem and timestamp. | `outputs` |
+| `--min-q` | Minimum number of QA pairs to generate for a useful chunk. | `1` |
+| `--max-q` | Maximum number of QA pairs to generate for a useful chunk. | `5` |
+| `--max-tokens` | Maximum completion tokens allowed for each model response. | `1500` |
+| `--max-retries` | Retry count when the model response cannot be parsed as valid JSON. | `3` |
+
+## Generated Files
+
+If you do not pass `--output`, the script creates an output path like this:
+
+```text
+outputs/my_book_20260428_185500.jsonl
+```
+
+This keeps each run separate and makes it easier to trace a dataset back to the original PDF.
 
 ## Output Format
 
-The script generates a JSONL (JSON Lines) file where each line is a valid JSON object representing a conversation. This specific conversational format is widely supported by fine-tuning frameworks like Unsloth and Axolotl.
+Each line in the output file is a JSON object with a `conversations` array:
 
-**Example Line:**
 ```json
-{"conversations": [{"role": "user", "content": "What is the primary function of the dataset generator?"}, {"role": "model", "content": "The dataset generator extracts text from a PDF and uses a local LLM to create Question-Answer pairs for instruction tuning."}]}
+{"conversations": [{"role": "user", "content": "What is the primary function of the dataset generator?"}, {"role": "model", "content": "The dataset generator extracts text from a PDF and uses a local LLM to create question-answer pairs for instruction tuning."}]}
 ```
+
+This format works well for fine-tuning pipelines such as Unsloth and Axolotl.
+
+## Notes
+
+- Increase `--max-tokens` if answers are getting cut off.
+- Reduce `--words` or switch chunking mode if the model struggles to return valid JSON.
+- The script already caps returned QA pairs to `--max-q` even if the model over-generates.
+- The default `outputs/` folder is ignored by Git.
